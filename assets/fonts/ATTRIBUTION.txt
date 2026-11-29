@@ -1,0 +1,4 @@
+Noto Sans Regular and Noto Sans Bold
+Copyright Google Inc.
+Licensed under the SIL Open Font License, Version 1.1.
+Source: https://github.com/googlefonts/noto-fonts
