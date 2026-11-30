@@ -80,9 +80,10 @@ function drawCentered(
   centerX: number,
   baseline: number,
   color: ReturnType<typeof rgb>,
+  charSpacing = 0,
 ): void {
-  const width = font.widthOfTextAtSize(text, size);
-  page.drawText(text, { x: centerX - width / 2, y: baseline, size, font, color });
+  const width = font.widthOfTextAtSize(text, size) + charSpacing * Math.max(0, text.length - 1);
+  page.drawText(text, { x: centerX - width / 2, y: baseline, size, font, color, charSpacing });
 }
 
 /** Keeps only glyphs the embedded font can draw, so one unusual name cannot abort a batch. */
@@ -228,14 +229,28 @@ async function isPlainPhoto(jpeg: Buffer): Promise<boolean> {
   return stats.channels.slice(0, 3).every((channel) => channel.stdev < 6);
 }
 
-function guestInitials(name: string): string {
-  return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase() ?? '').join('') || 'G';
+let logoBytes: Buffer | null = null;
+
+async function loadLogo(): Promise<Buffer> {
+  if (!logoBytes) logoBytes = await fs.readFile(path.join(path.dirname(badgeTemplatePath()), 'logo.jpg'));
+  return logoBytes;
 }
 
-async function roundPhoto(jpeg: Buffer, size: number): Promise<Buffer> {
-  const portrait = await sharp(jpeg).resize(size, size, { fit: 'cover', position: 'attention' }).png().toBuffer();
-  const mask = Buffer.from(`<svg width="${size}" height="${size}"><circle cx="${size / 2}" cy="${size / 2}" r="${size / 2}" fill="#fff"/></svg>`);
-  return sharp(portrait).composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
+async function framedPhoto(jpeg: Buffer, inner: number, frame: number): Promise<Buffer> {
+  const outer = inner + frame * 2;
+  const radius = Math.round(outer * 0.14);
+  const innerRadius = Math.round(inner * 0.14);
+  const portrait = await sharp(jpeg).resize(inner, inner, { fit: 'cover', position: 'centre' }).png().toBuffer();
+  const photoMask = Buffer.from(`<svg width="${inner}" height="${inner}"><rect width="${inner}" height="${inner}" rx="${innerRadius}" ry="${innerRadius}" fill="#fff"/></svg>`);
+  const rounded = await sharp(portrait).composite([{ input: photoMask, blend: 'dest-in' }]).png().toBuffer();
+  const gold = Buffer.from(`<svg width="${outer}" height="${outer}"><rect width="${outer}" height="${outer}" rx="${radius}" ry="${radius}" fill="#F9EB44"/></svg>`);
+  return sharp({ create: { width: outer, height: outer, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .composite([
+      { input: gold, left: 0, top: 0 },
+      { input: rounded, left: frame, top: frame },
+    ])
+    .png()
+    .toBuffer();
 }
 
 async function loadTemplate(): Promise<Buffer> {
@@ -273,38 +288,27 @@ async function paintBadge(
   const poster = await doc.embedJpg(await loadPoster());
   page.drawImage(poster, { x: ox, y: oy, width: pageW, height: pageH });
 
-  const centerX = ox + pageW / 2;
-  const photoSize = pageW * 0.3;
-  const photoX = ox + (pageW - photoSize) / 2;
-  const photoY = oy + pageH * 0.155;
-  page.drawEllipse({
-    x: centerX,
-    y: photoY + photoSize / 2,
-    xScale: photoSize / 2 + 2.2 * scale,
-    yScale: photoSize / 2 + 2.2 * scale,
-    color: gold,
-  });
-  if (await isPlainPhoto(content.photoJpeg)) {
-    page.drawEllipse({
-      x: centerX,
-      y: photoY + photoSize / 2,
-      xScale: photoSize / 2,
-      yScale: photoSize / 2,
-      color: rgb(232 / 255, 242 / 255, 236 / 255),
-    });
-    const mark = guestInitials(content.fullName);
-    const markSize = photoSize * 0.34;
-    drawCentered(page, mark, fonts.bold, markSize, centerX, photoY + photoSize / 2 - markSize * 0.35, INK);
-  } else {
-    const portrait = await doc.embedPng(await roundPhoto(content.photoJpeg, 420));
-    page.drawImage(portrait, { x: photoX, y: photoY, width: photoSize, height: photoSize });
-  }
+  // Same points as .id-badge in frontend/src/styles.css, measured on the 280px preview.
+  const cardH = 280 * (120 / 90);
+  const px = (cssPx: number) => (cssPx / cardH) * pageH;
+  const baseline = (bottomRatio: number, fontPx: number, lineHeight: number) =>
+    oy + pageH * bottomRatio + ((lineHeight - 1) / 2) * fontPx + 0.2 * fontPx;
 
-  const name = layoutField(glyphsForFont(badgeLabel(content.fullName), fonts.bold), fonts.bold, pageW * 0.62, 13 * scale, 8 * scale, 1);
-  drawCentered(page, name.lines[0] ?? '', fonts.bold, name.size, centerX, photoY - 14 * scale, WHITE);
+  const outer = pageW * 0.38;
+  const frame = pageW * (3 / 280);
+  const photoX = ox + (pageW - outer) / 2;
+  const photoY = oy + pageH * (1 - 0.56) - outer;
+  const portraitJpeg = (await isPlainPhoto(content.photoJpeg)) ? await loadLogo() : content.photoJpeg;
+  const framed = await doc.embedPng(await framedPhoto(portraitJpeg, 420, Math.max(8, Math.round(420 * (frame / (outer - frame * 2))))));
+  page.drawImage(framed, { x: photoX, y: photoY, width: outer, height: outer });
+
+  const namePx = px(1.08 * 16);
+  const name = layoutField(glyphsForFont(badgeLabel(content.fullName), fonts.bold), fonts.bold, pageW * 0.84, namePx, px(0.88 * 16), 1);
+  drawCentered(page, name.lines[0] ?? '', fonts.bold, name.size, ox + pageW / 2, baseline(0.08, name.size, 1.15), WHITE, name.size * 0.01);
   if (content.showLocation && content.location) {
-    const place = layoutField(glyphsForFont(badgeLabel(content.location), fonts.bold), fonts.bold, pageW * 0.62, 9 * scale, 6 * scale, 1);
-    drawCentered(page, place.lines[0] ?? '', fonts.bold, place.size, centerX, photoY - 28 * scale, gold);
+    const placePx = px(0.82 * 16);
+    const place = layoutField(glyphsForFont(badgeLabel(content.location), fonts.bold), fonts.bold, pageW * 0.84, placePx, px(0.68 * 16), 1);
+    drawCentered(page, place.lines[0] ?? '', fonts.bold, place.size, ox + pageW / 2, baseline(0.04, place.size, 1.2), gold, place.size * 0.04);
   }
 }
 

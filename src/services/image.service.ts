@@ -30,19 +30,11 @@ export async function optimizePhoto(input: Buffer): Promise<Buffer> {
     .toBuffer();
 }
 
-/** Cover-crop for the badge frame. Attention positioning keeps faces in frame when it can. */
+/** Square centre crop, matching the badge preview (object-fit: cover; object-position: center). */
 export async function photoForBadge(input: Buffer): Promise<Buffer> {
-  try {
-    return await sharp(input)
-      .rotate()
-      .resize(560, 640, { fit: 'cover', position: 'attention' })
-      .jpeg({ quality: 85 })
-      .toBuffer();
-  } catch {
-    return sharp(input)
-      .rotate()
-      .resize(560, 640, { fit: 'cover', position: 'centre' })
-      .jpeg({ quality: 85 })
-      .toBuffer();
-  }
+  return sharp(input)
+    .rotate()
+    .resize(800, 800, { fit: 'cover', position: 'centre' })
+    .jpeg({ quality: 85 })
+    .toBuffer();
 }
